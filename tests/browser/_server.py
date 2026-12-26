@@ -1,4 +1,4 @@
-"""Test setup: a static server for the card + a small fake Komga behind /api/books/komga/ (127.0.0.1:8322).
+"""Test setup: a static server for the card + a small fake Komga behind /api/books/komga/ (127.0.0.1, a free port, address in BASE: the scripts can run at the same time).
 
 Every test script starts with `from _server import *`. The fake keeps reading progress in memory and records every request
 (`calls()`), so tests can assert what the card sent to Komga. `reset()` restores the initial state.
@@ -8,7 +8,6 @@ from playwright.sync_api import sync_playwright
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CARD = os.path.abspath(os.path.join(HERE, "..", "..", "manga-card.js"))
-PORT = 8322
 PAGE_JPG = open(os.path.join(HERE, "page.jpg"), "rb").read()
 
 
@@ -74,6 +73,7 @@ class State:
     down = False
     no_person = False
     restricted = False
+    komga_locked = False
     scan_forbidden = False
     mylar = _fresh_mylar()
 
@@ -85,6 +85,7 @@ def reset():
         State.down = False
         State.no_person = False
         State.restricted = False
+        State.komga_locked = False
         State.scan_forbidden = False
         State.mylar = _fresh_mylar()
 
@@ -134,6 +135,8 @@ class H(http.server.SimpleHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length)) if length else None
         with State.lock:
+            if State.komga_locked:                                    # child protection: no limited Komga user of their own
+                return self._send(403, {"error": "Für dein Konto ist Komga gesperrt (Kinderschutz).", "code": "restricted"})
             if State.no_person:                                       # the integration: this HA user is not a person
                 return self._send(403, {"error": "No person is set up for your Home Assistant user.", "code": "no_person"})
             if State.down:
@@ -284,6 +287,8 @@ class H(http.server.SimpleHTTPRequestHandler):
             State.scan_forbidden = self.path.endswith("/1"); return self._send(200, {"ok": True})
         if self.path.startswith("/__restricted/"):
             State.restricted = self.path.endswith("/1"); return self._send(200, {"ok": True})
+        if self.path.startswith("/__komgalocked/"):
+            State.komga_locked = self.path.endswith("/1"); return self._send(200, {"ok": True})
         if self.path.startswith("/__noperson/"):
             State.no_person = self.path.endswith("/1"); return self._send(200, {"ok": True})
         if self.path.startswith("/__down"):
@@ -314,9 +319,9 @@ class H(http.server.SimpleHTTPRequestHandler):
         self._komga("DELETE")
 
 
-srv = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H)
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-BASE = f"http://127.0.0.1:{PORT}"
+BASE = f"http://127.0.0.1:{srv.server_address[1]}"
 
 
 fails = []

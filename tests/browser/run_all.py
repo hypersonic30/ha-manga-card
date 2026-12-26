@@ -6,13 +6,21 @@ import glob
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 scripts = sorted(f for f in glob.glob(os.path.join(HERE, "*.py")) if not os.path.basename(f).startswith(("_", "run_all")))
 failed = []
-for script in scripts:
+
+
+def run(script):
+    return subprocess.run([sys.executable, script], cwd=HERE, capture_output=True, text=True, timeout=600)
+
+
+with ThreadPoolExecutor(int(os.environ.get("JOBS", "4"))) as pool:       # each script has its own server and browser
+    results = list(pool.map(run, scripts))
+for script, proc in zip(scripts, results):
     name = os.path.basename(script)
-    proc = subprocess.run([sys.executable, script], cwd=HERE, capture_output=True, text=True, timeout=600)
     ok = proc.returncode == 0 and "ALL PASSED" in proc.stdout
     print(f"{'OK  ' if ok else 'FAIL'} {name:14} {proc.stdout.count('PASS ')} checks")
     if not ok:

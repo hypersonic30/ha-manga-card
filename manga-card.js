@@ -16,7 +16,7 @@
 // Constants
 // ─────────────────────────────────────────────────────────────────────────
 
-const CARD_VERSION = "0.5.0";
+const CARD_VERSION = "0.5.1";
 const CARD_TAG = "manga-card";
 const EDITOR_TAG = "manga-card-editor";
 const KOMGA = "books/komga/"; // hass.callApi() path (the Books integration proxies Komga here)
@@ -343,6 +343,7 @@ class MangaCard extends HTMLElement {
     this._signed = new Map(); // image path -> Promise<signed path>
     this._signedCache = new Map(); // image path -> signed path (resolved)
     this._error = null;
+    this._locked = ""; // child protection: why Komga is closed for this person (shown instead of the library)
 
     // Library
     this._libraries = [];
@@ -565,6 +566,18 @@ class MangaCard extends HTMLElement {
     this._renderError();
   }
 
+  /** Komga failed. Closed by the child protection is not a fault: say so calmly in place of the library, without a banner. */
+  _setLibraryError(err, context) {
+    if (!/^restricted/.test(err?.body?.code || "")) return this._setError(err, context);
+    this._loading = false;
+    this._loaded = false; // ask again the next time the card is opened
+    this._locked = errMessage(err);
+    this._libraries = [];
+    this._series = [];
+    this._continue = [];
+    this._render();
+  }
+
   _onAction_dismissError() {
     this._error = null;
     this._renderError();
@@ -577,12 +590,13 @@ class MangaCard extends HTMLElement {
     this._loaded = true;
     try {
       this._libraries = (await this._api("GET", "v1/libraries")) || [];
+      this._locked = "";
       await Promise.all([this._loadSeries(true), this._loadContinue()]);
       this._probeMylar();
     } catch (err) {
       this._loaded = false;
       this._loading = false;
-      this._setError(err, "Komga");
+      this._setLibraryError(err, "Komga");
       this._render();
     }
   }
@@ -629,17 +643,17 @@ class MangaCard extends HTMLElement {
     }
     this._filter = el.value.trim();
     clearTimeout(this._filterTimer);
-    this._filterTimer = setTimeout(() => this._loadSeries(true).catch((e) => this._setError(e, "Suche")), 350);
+    this._filterTimer = setTimeout(() => this._loadSeries(true).catch((e) => this._setLibraryError(e, "Suche")), 350);
   }
 
   _onAction_library(el) {
     this._libraryId = el.dataset.id || null;
-    this._loadSeries(true).catch((e) => this._setError(e, "Bibliothek"));
+    this._loadSeries(true).catch((e) => this._setLibraryError(e, "Bibliothek"));
   }
 
   _onAction_moreSeries() {
     this._seriesPage += 1;
-    this._loadSeries(false).catch((e) => this._setError(e, "Bibliothek"));
+    this._loadSeries(false).catch((e) => this._setLibraryError(e, "Bibliothek"));
   }
 
   // ── Rendering ────────────────────────────────────────────────────────
@@ -668,6 +682,7 @@ class MangaCard extends HTMLElement {
   }
 
   _renderBody() {
+    if (this._locked) return `<div class="mc-empty">${esc(this._locked)}</div>`;
     if (!this._loaded && !this._error) return `<div class="mc-loading">Bibliothek wird geladen…</div>`;
     const chips = this._libraries.length > 1
       ? `<div class="mc-chips"><button class="mc-chip ${this._libraryId ? "" : "active"}" data-action="library" data-id="">Alle</button>${this._libraries
@@ -767,7 +782,7 @@ class MangaCard extends HTMLElement {
     const bar = this.shadowRoot.getElementById("mc-searchbar");
     const input = this.shadowRoot.getElementById("mc-search");
     const find = this.shadowRoot.getElementById("mc-find");
-    if (bar) bar.hidden = this._tab === "downloads";
+    if (bar) bar.hidden = this._tab === "downloads" || !!this._locked;
     if (find) find.hidden = this._tab !== "search";
     if (input) input.placeholder = this._tab === "search" ? "Titel suchen, z. B. Attack on Titan" : "Serie suchen";
     if (!this._mylar) return;
